@@ -27,6 +27,9 @@
     body { display: flex; flex-direction: column; box-sizing: border-box; height: 100vh; height: 100dvh;
       padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right);
       font-family: -apple-system, BlinkMacSystemFont, "IBM Plex Sans Thai", "Segoe UI", system-ui, sans-serif; color: var(--ink); }
+    /* iPhone เปิดจากไอคอนบนหน้าจอโฮม: บาง iOS รายงานความสูงหน้าจอขาดไปเท่าแถบสถานะ → ล่างจอเป็นแถบดำ · ใช้ความสูงจริงของจอแทน (fitHeight) */
+    html.fit-h, html.fit-h body { height: var(--app-h); }
+    html.fit-h #splash, html.fit-h #push-ask { bottom: auto; height: var(--app-h); }
     #app { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; display: block; background: var(--top); }
     /* แถบล่างของ iPhone (ขีดปัดกลับหน้าโฮม) — สีเดียวกับแถบเมนูล่างของระบบ */
     #safe-bottom { flex: none; height: env(safe-area-inset-bottom); background: var(--bottom); }
@@ -119,12 +122,14 @@
       if (!d || d.mit !== 1 || !GAS_ORIGIN.test(e.origin)) return;
       if (d.type === 'hello') {
         appWin = e.source; appOrigin = e.origin;
-        post({ type: 'hello', kind: 'ios', caps: { push: PUSH_OK ? 1 : 0 } });
+        post({ type: 'hello', kind: 'ios', caps: { push: PUSH_OK ? 1 : 0 }, vault: vaultGet() });
         if (pendingOpen) { post(pendingOpen); pendingOpen = null; }
         return;
       }
       if (e.source !== appWin) return;
-      if (d.type === 'theme') {
+      if (d.type === 'vault') {
+        vaultSet(d.data);
+      } else if (d.type === 'theme') {
         var de = document.documentElement;
         de.classList.toggle('app-dark', !!d.dark); de.classList.toggle('app-light', !d.dark);
         var metas = document.querySelectorAll('meta[name="theme-color"]');
@@ -138,6 +143,43 @@
         pushOff();
       }
     });
+
+    // ---------- จำการเข้าระบบ ----------
+    // ระบบอยู่ในกรอบคนละโดเมนกับหน้านี้ → iPhone ล้างข้อมูลในกรอบเมื่อปิดแอป (ต้องใส่รหัสผ่านใหม่ทุกครั้ง)
+    // ระบบจึงฝากเฉพาะค่าการเข้าระบบที่ผู้ใช้ติ๊ก "จดจำ" + ภาษา/ธีม ไว้ที่หน้านี้ แล้วรับคืนตอนเปิดแอปครั้งถัดไป · ออกจากระบบ/ลืมบัญชี = ระบบส่งค่าใหม่มาทับ
+    var VAULT_KEY = 'mit.vault';
+    function vaultGet() {
+      try { var v = JSON.parse(localStorage.getItem(VAULT_KEY) || 'null'); return v && typeof v === 'object' ? v : null; } catch (err) { return null; }
+    }
+    function vaultSet(v) {
+      if (!v || typeof v !== 'object') return;
+      var o = {}, n = 0;
+      for (var k in v) {
+        if (Object.prototype.hasOwnProperty.call(v, k) && /^mit\.[\w.]{1,40}$/.test(k) && typeof v[k] === 'string' && v[k].length < 50000 && n < 20) { o[k] = v[k]; n++; }
+      }
+      try { if (n) localStorage.setItem(VAULT_KEY, JSON.stringify(o)); else localStorage.removeItem(VAULT_KEY); } catch (err) {}
+    }
+    // ขอให้ iPhone ไม่ล้างข้อมูลของแอปนี้เอง
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {}); } catch (err) {}
+
+    // ---------- เต็มจอ (iPhone) ----------
+    function fitHeight() {
+      var de = document.documentElement;
+      var on = false;
+      de.classList.remove('fit-h');   // วัดความสูงที่ iOS ให้มาก่อน
+      if (IOS && standalone()) {
+        var land = window.matchMedia ? matchMedia('(orientation: landscape)').matches : window.innerWidth > window.innerHeight;
+        var full = land ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
+        var h = Math.min(window.innerHeight, document.body.offsetHeight || window.innerHeight);
+        // ขาดไปไม่เกินแถบสถานะ (ไม่ใช่คีย์บอร์ด/แบ่งจอ) → ยืดเต็มจอ
+        if (full && h && h < full && full - h <= 80) { de.style.setProperty('--app-h', full + 'px'); on = true; }
+      }
+      de.classList.toggle('fit-h', on);
+    }
+    fitHeight();
+    window.addEventListener('resize', fitHeight);
+    window.addEventListener('orientationchange', function () { setTimeout(fitHeight, 300); });
+    window.addEventListener('pageshow', fitHeight);
 
     // ---------- แจ้งเตือนบนมือถือ (Firebase Cloud Messaging · iPhone iOS 16.4+ ที่เปิดจากไอคอนบนหน้าจอโฮม) ----------
     var FB_VER = '13.4.0', fbMsg = null, fbMod = null, swReg = null;
@@ -213,7 +255,7 @@
         var d = e.data && e.data.mitOpen;
         if (d) openFrom(d.view, d.id, d.hosp);
       });
-      // ให้ติดตั้งเป็นแอปได้ + รับแจ้งเตือน (ไฟล์นี้ไม่เก็บข้อมูลระบบใดๆ ในเครื่อง)
+      // ให้ติดตั้งเป็นแอปได้ + รับแจ้งเตือน (ไฟล์นี้ไม่เก็บข้อมูลระบบในเครื่อง — มีแค่ค่าการเข้าระบบที่จดจำไว้ ดู vaultSet)
       navigator.serviceWorker.register('sw.js').catch(function () {});
     }
   </script>
